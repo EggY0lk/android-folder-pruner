@@ -48,6 +48,12 @@ com.example.folderpruner/
 
 GitHub Actions runs `testDebugUnitTest assembleDebug` on every push/PR to `main` and uploads `app-debug.apk` as a workflow artifact (`.github/workflows/android-ci.yml`).
 
+## Install via Obtainium
+
+[![Install via Obtainium](https://img.shields.io/badge/Install%20via%20Obtainium-from%20releases?style=flat-square&labelColor=1a1b26&color=7aa2f7)](https://github.com/EggY0lk/android-folder-pruner/releases)
+
+Obtainium tracks GitHub Releases and auto-updates the app. Add the releases feed above to Obtainium to get notified of new builds.
+
 ## Screenshots
 
 <!-- TODO: Add screenshots of ScanScreen, ReviewScreen with grouped cards, deletion confirmation -->

@@ -117,10 +117,10 @@ class NameNormalizerStage(
         val codes = mutableMapOf<String, Long>()
         val groups = entries.filter { it.isReadable && it.sizeBytes > 0 && it.uri !in extraCopies }
             .groupBy { entry ->
-                val meta = if (entry.extension.equals("apk", ignoreCase = true)) apkMetadata(entry) else null
+                val meta = if (entry.extension.lowercase() in appTypes) apkMetadata(entry) else null
                 if (meta != null) {
                     codes[entry.uri] = meta.second
-                    Triple(entry.directory, "apk", NormalizedName(meta.first, "apk"))
+                    Triple(entry.directory, "app", NormalizedName(meta.first, entry.extension.lowercase()))
                 } else {
                     Triple(entry.directory, "name", normalize(entry.displayName))
                 }
@@ -133,6 +133,7 @@ class NameNormalizerStage(
     }
 
     companion object {
+        private val appTypes = setOf("apk", "apkm", "xapk")
         private val mediaTypes = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "mp4", "mkv", "mov", "avi", "webm", "3gp", "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "amr")
         // Names where a date tells apart different documents, not versions.
         private val datedNames = setOf("scan", "document", "doc", "invoice", "receipt", "statement", "bill", "payslip", "screenshot", "img")
@@ -145,11 +146,20 @@ class NameNormalizerStage(
         private val dateSuffix = Regex("""[ _-]+(19|20)\d{2}([-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01]))?$""")
         private val versionRegex = Regex("""[ _-](?:v(\d+)(?:\.(\d+))?(?:\.(\d+))?|(\d+)\.(\d+)(?:\.(\d+))?)$""", RegexOption.IGNORE_CASE)
 
+        private val releaseTypes = setOf("apk", "apkm", "xapk", "apks", "ipa", "exe", "msi", "dmg", "pkg", "deb", "rpm", "appimage", "jar", "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "tgz")
+        // name, version, optional build number, then platform words that must stay part of the name.
+        private val release = Regex("""^(.+?)[ _-]v?(\d+)([._])(\d+)(?:\3(\d+))?(?:\3\d+)?(?:-\d+)?((?:[ _-](?:arm64|armv7|arm|x86_64|x86|x64|amd64|i386|win64|win32|windows|win|linux|macos|mac|osx|universal|release|setup|installer|portable))*)$""", RegexOption.IGNORE_CASE)
+
+        private fun releaseMatch(displayName: String): MatchResult? =
+            if (displayName.substringAfterLast('.', "").lowercase() !in releaseTypes) null
+            else release.find(baseOf(displayName).removeSuffix(".tar").replace(copySuffix, ""))
+
         private fun baseOf(name: String) = if (name.lastIndexOf('.') > 0) name.substringBeforeLast('.') else name
 
         fun normalize(displayName: String): NormalizedName {
             val ext = if (displayName.lastIndexOf('.') > 0) displayName.substringAfterLast('.').lowercase() else ""
             var s = baseOf(displayName).lowercase().removePrefix("copy of ")
+            releaseMatch(displayName)?.let { s = (it.groupValues[1] + it.groupValues[6]).lowercase() }
             while (true) {
                 var next = s
                 markers.forEach { next = next.replace(it, "") }
@@ -165,6 +175,10 @@ class NameNormalizerStage(
         }
 
         fun extractVersion(displayName: String): SemanticVersion? {
+            releaseMatch(displayName)?.let {
+                val v = it.groupValues
+                return SemanticVersion(v[2].toIntOrNull() ?: return null, v[4].toIntOrNull() ?: return null, v[5].toIntOrNull() ?: 0)
+            }
             val base = baseOf(displayName).replace(copySuffix, "")
             val g = versionRegex.find(base)?.groupValues ?: return null
             fun part(a: Int, b: Int) = g[a].ifEmpty { g[b] }.toIntOrNull()

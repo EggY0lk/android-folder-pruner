@@ -12,13 +12,23 @@ android {
         applicationId = "com.example.folderpruner"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = Integer.parseInt(System.getenv("BUILD_NUMBER") ?: "1")
+        versionName = "1.0.${System.getenv("BUILD_NUMBER") ?: "1"}"
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = System.getenv("KEYSTORE_FILE")?.let { file(it) }
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = "pruner"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

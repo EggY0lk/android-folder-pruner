@@ -93,7 +93,8 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
                         apkMetadata = { entry ->
                             ensureActive()
                             _state.update { it.copy(status = "Checking app versions", progress = null) }
-                            apkReader.readMetadata(Uri.parse(entry.uri))
+                            val uri = Uri.parse(entry.uri)
+                            if (entry.extension == "apk") apkReader.readMetadata(uri) else apkReader.readBundle(uri)
                         },
                     ).scan(entries, tree.toString())
                 }
@@ -122,9 +123,9 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         else it.copy(selected = next)
     }
 
-    fun selectSuggested() = _state.update { s ->
+    fun selectSuggested(shown: List<DuplicateGroup>) = _state.update { s ->
         var next = s.selected
-        s.groups.flatMap { g -> g.rankedFiles.drop(1) }.map { it.entry.uri }.forEach { uri ->
+        shown.flatMap { g -> g.rankedFiles.drop(1) }.map { it.entry.uri }.forEach { uri ->
             if (uri !in next) next = toggleSelection(next, uri, s.groups)
         }
         s.copy(selected = next)

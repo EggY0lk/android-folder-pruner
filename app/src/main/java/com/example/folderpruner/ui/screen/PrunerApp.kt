@@ -25,6 +25,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.folderpruner.domain.model.DuplicateGroup
 import com.example.folderpruner.domain.model.GroupType
+import com.example.folderpruner.domain.pipeline.FileCategory
+import com.example.folderpruner.domain.pipeline.SortOrder
+import com.example.folderpruner.domain.pipeline.filterGroups
 import com.example.folderpruner.ui.util.formatBytes
 import com.example.folderpruner.ui.viewmodel.Phase
 import com.example.folderpruner.ui.viewmodel.ScanViewModel
@@ -157,28 +160,48 @@ private fun BottomBar(state: UiState, onDelete: () -> Unit) {
 
 @Composable
 private fun Review(state: UiState, viewModel: ScanViewModel, modifier: Modifier) {
-    var filter by remember { mutableStateOf<GroupType?>(null) }
-    val shown = state.groups.filter { filter == null || it.groupType == filter }
-    Column(modifier) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(null to "All", GroupType.EXACT_DUPLICATE to "Exact copies", GroupType.OLDER_VERSION to "Older versions").forEach { (type, label) ->
-                val n = state.groups.count { type == null || it.groupType == type }
-                FilterChip(selected = filter == type, onClick = { filter = type }, label = { Text("$label ($n)") })
+    var type by remember { mutableStateOf<GroupType?>(null) }
+    var category by remember { mutableStateOf<FileCategory?>(null) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(SortOrder.BIGGEST) }
+    val shown = filterGroups(state.groups, type, category, query, sort)
+    val present = state.groups.flatMap { g -> g.rankedFiles.map { FileCategory.of(it.entry.extension) } }.toSet()
+    // A category can vanish after deleting; don't stay stuck on an empty filter.
+    if (category != null && category !in present) category = null
+    val visible = shown.flatMap { g -> g.rankedFiles.map { it.entry.uri } }.toSet()
+    val hidden = state.selected.count { it !in visible }
+
+    LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search file or folder name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ChipRow(listOf<Pair<FileCategory?, String>>(null to "All types") + FileCategory.values().filter { it in present }.map { it to it.label }, category) { category = it }
+                ChipRow(listOf(null to "All matches", GroupType.EXACT_DUPLICATE to "Exact copies", GroupType.OLDER_VERSION to "Older versions"), type) { type = it }
+                Text("Sort by", style = MaterialTheme.typography.labelMedium)
+                ChipRow(SortOrder.values().map { it to it.label }, sort) { sort = it }
+                Row {
+                    TextButton(onClick = { viewModel.selectSuggested(shown) }, enabled = !state.deleting) { Text("Select suggested shown") }
+                    TextButton(onClick = viewModel::clearSelection, enabled = !state.deleting) { Text("Clear all") }
+                }
+                if (hidden > 0) Text("$hidden selected file(s) are hidden by your filters and will also be deleted", color = MaterialTheme.colorScheme.error)
+                if (shown.isEmpty()) Text("Nothing matches these filters")
             }
         }
-        Row(Modifier.padding(horizontal = 8.dp)) {
-            TextButton(onClick = viewModel::selectSuggested, enabled = !state.deleting) { Text("Select all suggested") }
-            TextButton(onClick = viewModel::clearSelection, enabled = !state.deleting) { Text("Clear") }
-        }
-        if (shown.isEmpty()) {
-            Text("Nothing in this category", Modifier.padding(16.dp))
-        }
-        LazyColumn(
-            Modifier.weight(1f),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(shown, key = { it.groupId }) { group -> GroupCard(group, state, viewModel::toggle) }
+        items(shown, key = { it.groupId }) { group -> GroupCard(group, state, viewModel::toggle) }
+    }
+}
+
+@Composable
+private fun <T> ChipRow(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (value, label) ->
+            FilterChip(selected = value == selected, onClick = { onSelect(value) }, label = { Text(label) })
         }
     }
 }

@@ -48,6 +48,12 @@ com.example.folderpruner/
 
 GitHub Actions runs `testDebugUnitTest assembleDebug` on every push/PR to `main` and uploads `app-debug.apk` as a workflow artifact (`.github/workflows/android-ci.yml`).
 
+## Add to Obtainium
+
+[![Add to Obtainium](https://img.shields.io/badge/Add%20to%20Obtainium-obtainium?style=flat-square&labelColor=1a1b26&color=7aa2f7)](obtainium://app/%7B%22id%22%3A%22com.example.folderpruner%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FEggY0lk%2Fandroid-folder-pruner%22%2C%22author%22%3A%22EggY0lk%22%2C%22name%22%3A%22Folder%20Pruner%22%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%2C%5C%22appName%5C%22%3A%5C%22Folder%20Pruner%5C%22%2C%5C%22appAuthor%5C%22%3A%5C%22EggY0lk%5C%22%2C%5C%22about%5C%22%3A%5C%22Native%20Android%20app%20that%20scans%20folders%20for%20duplicate%20and%20older-version%20files%20and%20deletes%20them%20only%20after%20explicit%20confirmation.%5C%22%7D%22%7D)
+
+Add to Obtainium to track GitHub Releases and auto-update the app.
+
 ## Screenshots
 
 <!-- TODO: Add screenshots of ScanScreen, ReviewScreen with grouped cards, deletion confirmation -->

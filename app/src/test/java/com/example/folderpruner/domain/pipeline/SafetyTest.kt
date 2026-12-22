@@ -37,4 +37,20 @@ class SafetyTest {
         val group = engine.scan(listOf(old, new), "d").groups.single()
         assertEquals(new.uri, group.rankedFiles[0].entry.uri)
     }
+
+    @Test
+    fun `release names group by version but keep platforms apart`() {
+        val n = NameNormalizerStage.Companion::normalize
+        assertEquals(n("tool-1.2.3-x64.exe"), n("tool-1.10.0-x64.exe"))
+        assertNotEquals(n("tool-1.2.3-x64.exe"), n("tool-1.2.3-arm64.exe"))
+        assertEquals(n("lib-1.2.tar.gz"), n("lib-1.3.tar.gz"))
+        assertEquals(10, NameNormalizerStage.extractVersion("tool-1.10.0-x64.exe")!!.minor)
+    }
+
+    @Test
+    fun `categories cover common types`() {
+        assertEquals(FileCategory.APPS, FileCategory.of("APKM"))
+        assertEquals(FileCategory.IMAGES, FileCategory.of("heic"))
+        assertEquals(FileCategory.OTHER, FileCategory.of(""))
+    }
 }

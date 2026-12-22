@@ -93,7 +93,8 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
                         apkMetadata = { entry ->
                             ensureActive()
                             _state.update { it.copy(status = "Checking app versions", progress = null) }
-                            apkReader.readMetadata(Uri.parse(entry.uri))
+                            val uri = Uri.parse(entry.uri)
+                            if (entry.extension == "apk") apkReader.readMetadata(uri) else apkReader.readBundle(uri)
                         },
                     ).scan(entries, tree.toString())
                 }

@@ -9,6 +9,8 @@ import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.zip.ZipInputStream
+import org.json.JSONObject
 
 /**
  * Reads an APK's [packageName] and [longVersionCode] without requiring
@@ -54,6 +56,23 @@ class ApkMetadataReader(private val context: Context) {
             // Explicit cleanup; deleteOnExit is the backstop.
             tempFile.delete()
         }
+    }
+
+    /** Split bundles (.apkm, .xapk) are zips that describe the app in a small JSON file. */
+    fun readBundle(uri: Uri): Pair<String, Long>? = try {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val zip = ZipInputStream(input.buffered())
+            generateSequence { zip.nextEntry }
+                .firstOrNull { it.name == "info.json" || it.name == "manifest.json" }
+                ?.let {
+                    val json = JSONObject(zip.readBytes().decodeToString())
+                    val name = json.optString("pname").ifEmpty { json.optString("package_name") }
+                    val code = json.optString("versioncode").ifEmpty { json.optString("version_code") }.toLongOrNull()
+                    if (name.isEmpty() || code == null) null else name to code
+                }
+        }
+    } catch (_: Exception) {
+        null
     }
 
     private fun readArchive(path: String): Pair<String, Long>? {

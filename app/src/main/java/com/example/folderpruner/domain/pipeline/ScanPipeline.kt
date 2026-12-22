@@ -117,10 +117,10 @@ class NameNormalizerStage(
         val codes = mutableMapOf<String, Long>()
         val groups = entries.filter { it.isReadable && it.sizeBytes > 0 && it.uri !in extraCopies }
             .groupBy { entry ->
-                val meta = if (entry.extension.equals("apk", ignoreCase = true)) apkMetadata(entry) else null
+                val meta = if (entry.extension.lowercase() in appTypes) apkMetadata(entry) else null
                 if (meta != null) {
                     codes[entry.uri] = meta.second
-                    Triple(entry.directory, "apk", NormalizedName(meta.first, "apk"))
+                    Triple(entry.directory, "app", NormalizedName(meta.first, entry.extension.lowercase()))
                 } else {
                     Triple(entry.directory, "name", normalize(entry.displayName))
                 }
@@ -133,6 +133,7 @@ class NameNormalizerStage(
     }
 
     companion object {
+        private val appTypes = setOf("apk", "apkm", "xapk")
         private val mediaTypes = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "mp4", "mkv", "mov", "avi", "webm", "3gp", "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "amr")
         // Names where a date tells apart different documents, not versions.
         private val datedNames = setOf("scan", "document", "doc", "invoice", "receipt", "statement", "bill", "payslip", "screenshot", "img")

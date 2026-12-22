@@ -27,4 +27,14 @@ class SafetyTest {
         val one = toggleSelection(emptySet(), "a (1).txt", groups)
         assertEquals(one, toggleSelection(one, "a.txt", groups))
     }
+
+    @Test
+    fun `app bundles group by package and keep the highest version code`() {
+        val old = file("com_truecaller_26_45_5.apkm").copy(sizeBytes = 20)
+        val new = file("com_truecaller_26_46_7.apkm").copy(sizeBytes = 30)
+        val codes = mapOf(old.uri to 2645005L, new.uri to 2646007L)
+        val engine = DuplicateEngine.defaultPipeline({ null }, { "com.truecaller" to codes.getValue(it.uri) })
+        val group = engine.scan(listOf(old, new), "d").groups.single()
+        assertEquals(new.uri, group.rankedFiles[0].entry.uri)
+    }
 }

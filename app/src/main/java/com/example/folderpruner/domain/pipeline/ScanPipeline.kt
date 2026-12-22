@@ -8,7 +8,6 @@ import com.example.folderpruner.domain.model.NormalizedName
 import com.example.folderpruner.domain.model.RankedFile
 import com.example.folderpruner.domain.model.SemanticVersion
 import com.example.folderpruner.domain.model.ScanResult
-import kotlin.math.max
 
 /**
  * Pluggable pipeline that runs ordered [AnalyzerStage]s.
@@ -29,213 +28,164 @@ class ScanPipeline(private val stages: List<AnalyzerStage>) {
     }
 }
 
+private val copySuffix = Regex("""(\s*\(\d{1,3}\)|[ _-]+copy( ?\d{1,2})?)$""", RegexOption.IGNORE_CASE)
+
+private fun hasCopyMarker(name: String): Boolean {
+    val base = name.substringBeforeLast('.')
+    return copySuffix.containsMatchIn(base) || base.startsWith("copy of ", ignoreCase = true)
+}
+
 /**
- * Decides keep/delete within each group:
- *   - Rank by semantic version / longVersionCode descending (when parsed).
- *   - Tie-break by LAST_MODIFIED descending.
- *   - Highest-ranked = KEEP; everything else = DELETE.
+ * Orders a group best-first. The first file is the suggested keeper, the rest are suggested removals.
+ * Exact duplicates: clean name, then newest. Versions: APK version code or filename version
+ * (only when every file has one), then newest.
  */
 fun rankGroup(
     files: List<FileEntry>,
     groupType: GroupType,
     normalizedName: NormalizedName,
     directory: String,
+    versionCodes: Map<String, Long> = emptyMap(),
 ): DuplicateGroup {
-    val ranked = files.map { entry ->
-        val versionScore = entry.semanticVersion?.let { (it.major.toLong() * 1_000_000 + it.minor.toLong() * 1_000 + it.patch) * 1000 }
-            ?: entry.longVersionCode ?: 0L
-        val timeScore = entry.lastModified.toEpochMilli()
-        // Combine: version dominates; timestamp breaks ties. Multiply version by a large
-        // constant so any version difference outweighs any timestamp difference.
-        val rankScore = versionScore * 1_000_000_000_000L + timeScore
+    val versions = files.associate { it.uri to NameNormalizerStage.extractVersion(it.displayName) }
+    val newest = compareByDescending<FileEntry> { it.lastModified }
+        .thenBy { it.displayName.length }
+        .thenBy { it.displayName }
+    val order: Comparator<FileEntry> = when {
+        groupType == GroupType.EXACT_DUPLICATE ->
+            compareBy<FileEntry> { if (hasCopyMarker(it.displayName)) 1 else 0 }.then(newest)
+        files.all { versionCodes[it.uri] != null } ->
+            compareByDescending<FileEntry> { versionCodes.getValue(it.uri) }.then(newest)
+        files.all { versions[it.uri] != null } ->
+            compareByDescending<FileEntry> { versions.getValue(it.uri)!! }.then(newest)
+        else -> newest
+    }
+    val ranked = files.sortedWith(order).mapIndexed { index, entry ->
         RankedFile(
             entry = entry,
-            semanticVersion = entry.semanticVersion,
-            longVersionCode = entry.longVersionCode,
-            rankScore = rankScore,
-            decision = FileDecision.KEEP, // placeholder; set below
+            semanticVersion = versions[entry.uri],
+            longVersionCode = versionCodes[entry.uri],
+            decision = if (index == 0) FileDecision.KEEP else FileDecision.DELETE,
         )
     }
-        .sortedByDescending { it.rankScore }
-
-    val withDecisions = ranked.mapIndexed { index, rf ->
-        rf.copy(decision = if (index == 0) FileDecision.KEEP else FileDecision.DELETE)
-    }
-
-    val totalRecoverable = withDecisions
-        .filter { it.decision == FileDecision.DELETE }
-        .sumOf { it.entry.sizeBytes }
-
     return DuplicateGroup(
-        groupId = "$directory|${normalizedName.base}.${normalizedName.extension}",
+        groupId = "$groupType|$directory|${ranked.first().entry.uri}",
         groupType = groupType,
         normalizedName = normalizedName,
         directory = directory,
-        rankedFiles = withDecisions,
-        totalRecoverableBytes = totalRecoverable,
+        rankedFiles = ranked,
+        totalRecoverableBytes = ranked.drop(1).sumOf { it.entry.sizeBytes },
     )
 }
 
-/**
- * Stage 1 — Exact Byte Duplicates.
- * Groups files by exact byte size; for size collisions, computes SHA-256 and flags
- * identical hashes as EXACT_DUPLICATE. Keeps newest/cleanest-named copy.
- */
+private fun ScanResult.plusGroups(more: List<DuplicateGroup>) = copy(
+    groups = groups + more,
+    totalRecoverableBytes = totalRecoverableBytes + more.sumOf { it.totalRecoverableBytes },
+)
+
+/** Stage 1: files with identical size and SHA-256. */
 class Sha256DuplicateStage(private val hasher: (FileEntry) -> String?) : AnalyzerStage {
     override val name: String = "Exact duplicate detection (SHA-256)"
 
     override fun analyze(entries: List<FileEntry>, prior: ScanResult): ScanResult {
-        val readable = entries.filter { it.isReadable && it.sizeBytes > 0 }
-        val bySize = readable.groupBy { it.sizeBytes }
-
-        val collisions = bySize.values.filter { it.size > 1 }
-        val hashGroups = mutableMapOf<String, MutableList<FileEntry>>()
-
-        collisions.forEach { sameSize ->
-            sameSize.forEach { entry ->
-                val hash = hasher(entry) ?: return@forEach
-                hashGroups.getOrPut(hash) { mutableListOf() }.add(entry)
+        val groups = entries.filter { it.isReadable && it.sizeBytes > 0 }
+            .groupBy { it.sizeBytes }.values.filter { it.size > 1 }
+            .flatMap { sameSize ->
+                sameSize.mapNotNull { e -> hasher(e)?.let { it to e } }
+                    .groupBy({ it.first }, { it.second }).values
             }
-        }
-
-        val groups = hashGroups.values
             .filter { it.size > 1 }
             .map { members ->
+                // Identical files in different folders are still duplicates.
                 rankGroup(members, GroupType.EXACT_DUPLICATE, NameNormalizerStage.normalize(members[0].displayName), members[0].directory)
             }
-
-        val recoverable = groups.sumOf { it.totalRecoverableBytes }
-        return prior.copy(groups = prior.groups + groups, totalRecoverableBytes = prior.totalRecoverableBytes + recoverable)
+        return prior.plusGroups(groups)
     }
 }
 
 /**
- * Stage 2 — Smart Filename Version Grouping.
- * Normalizes filenames (same directory + extension) by stripping version/copy tokens
- * and groups related versions together as OLDER_VERSION.
+ * Stage 2: versions of one file in one folder. APKs with readable metadata group by package name,
+ * everything else by normalized filename. Extra copies already found by stage 1 are skipped.
  */
-class NameNormalizerStage : AnalyzerStage {
-    override val name: String = "Filename version grouping"
+class NameNormalizerStage(
+    private val apkMetadata: (FileEntry) -> Pair<String, Long>? = { null },
+) : AnalyzerStage {
+    override val name: String = "Version grouping"
 
     override fun analyze(entries: List<FileEntry>, prior: ScanResult): ScanResult {
-        // Group by (directory, extension, normalized base) where more than one file shares the key
-        val byKey = entries.groupBy { entry ->
-            val norm = normalize(entry.displayName)
-            Triple(entry.directory, norm.extension, norm.base)
-        }
-
-        val versionGroups = byKey.values
-            .filter { it.size > 1 }
-            .map { members ->
-                val norm = normalize(members[0].displayName)
-                rankGroup(members, GroupType.OLDER_VERSION, norm, members[0].directory)
+        val extraCopies = prior.groups.flatMap { g -> g.rankedFiles.drop(1).map { it.entry.uri } }.toSet()
+        val codes = mutableMapOf<String, Long>()
+        val groups = entries.filter { it.isReadable && it.sizeBytes > 0 && it.uri !in extraCopies }
+            .groupBy { entry ->
+                val meta = if (entry.extension.equals("apk", ignoreCase = true)) apkMetadata(entry) else null
+                if (meta != null) {
+                    codes[entry.uri] = meta.second
+                    Triple(entry.directory, "apk", NormalizedName(meta.first, "apk"))
+                } else {
+                    Triple(entry.directory, "name", normalize(entry.displayName))
+                }
             }
-
-        val recoverable = versionGroups.sumOf { it.totalRecoverableBytes }
-        return prior.copy(groups = prior.groups + versionGroups, totalRecoverableBytes = prior.totalRecoverableBytes + recoverable)
+            .filter { it.value.size > 1 }
+            .map { (key, members) ->
+                rankGroup(members, GroupType.OLDER_VERSION, key.third, key.first, codes)
+            }
+        return prior.plusGroups(groups)
     }
 
     companion object {
-        // Tokens stripped when normalizing a filename for version grouping.
-        private val versionTokens = listOf(
-            "_final", "_copy", "(1)", "(2)", "(3)", "(4)", "(5)",
-            "_v1", "_v2", "_v3", "-v1", "-v2", "-v3",
-            " final", " copy", " draft",
+        private val mediaTypes = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "mp4", "mkv", "mov", "avi", "webm", "3gp", "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "amr")
+        // Names where a date tells apart different documents, not versions.
+        private val datedNames = setOf("scan", "document", "doc", "invoice", "receipt", "statement", "bill", "payslip", "screenshot", "img")
+        private val markers = listOf(
+            copySuffix,
+            Regex("""[ _-]+(final|draft)$"""),
+            Regex("""[ _-]+v\d+(\.\d+)*$"""),
         )
+        private val dottedVersion = Regex("""[ _-]+\d+\.\d+(\.\d+)?$""")
+        private val dateSuffix = Regex("""[ _-]+(19|20)\d{2}([-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01]))?$""")
+        private val versionRegex = Regex("""[ _-](?:v(\d+)(?:\.(\d+))?(?:\.(\d+))?|(\d+)\.(\d+)(?:\.(\d+))?)$""", RegexOption.IGNORE_CASE)
 
-        private val dateTokenRegex = Regex("""(_|-)?\d{4}([-]?\d{2}[-]?\d{2})?$""")
-        private val semverTokenRegex = Regex("""[-_]v?\d+\.\d+(?:\.\d+)?$""")
+        private fun baseOf(name: String) = if (name.lastIndexOf('.') > 0) name.substringBeforeLast('.') else name
 
         fun normalize(displayName: String): NormalizedName {
-            val name = displayName
-            val dotIndex = name.lastIndexOf('.')
-            val (base, ext) = if (dotIndex > 0) {
-                Pair(name.substring(0, dotIndex), name.substring(dotIndex + 1))
-            } else {
-                Pair(name, "")
+            val ext = if (displayName.lastIndexOf('.') > 0) displayName.substringAfterLast('.').lowercase() else ""
+            var s = baseOf(displayName).lowercase().removePrefix("copy of ")
+            while (true) {
+                var next = s
+                markers.forEach { next = next.replace(it, "") }
+                if (ext !in mediaTypes) {
+                    next = next.replace(dottedVersion, "")
+                    val undated = next.replace(dateSuffix, "")
+                    if (undated !in datedNames) next = undated
+                }
+                if (next == s || next.isBlank()) break
+                s = next
             }
-
-            var normalized = base.lowercase()
-            // Strip semver patterns FIRST (e.g. -v1.2, _v2.1.3) so they aren't
-            // partially consumed by shorter version tokens like -v1.
-            normalized = normalized.replace(semverTokenRegex, "")
-            versionTokens.forEach { token ->
-                normalized = normalized.replace(Regex(Regex.escape(token)), "")
-            }
-            normalized = normalized.replace(dateTokenRegex, "")
-            // Collapse repeated separators/spaces and trim
-            normalized = normalized.replace(Regex("""[ _-]+"""), "_").trim { it == '_' }
-
-            return NormalizedName(base = normalized, extension = ext.lowercase())
+            return NormalizedName(s.replace(Regex("""[ _-]+"""), "_").trim('_'), ext)
         }
 
-        /** Extract a SemanticVersion from a filename like "app-v1.2.apk" or "report-2.1.pdf". */
         fun extractVersion(displayName: String): SemanticVersion? {
-            val dotIndex = displayName.lastIndexOf('.')
-            val base = if (dotIndex > 0) displayName.substring(0, dotIndex) else displayName
-            val match = semverTokenRegex.find(base) ?: return null
-            var versionPart = match.value.lowercase()
-            versionPart = versionPart.removePrefix("_").removePrefix("-").removePrefix("v")
-            val parts = versionPart.split(".")
-            if (parts.size < 2) return null
-            val major = parts[0].toIntOrNull() ?: return null
-            val minor = parts[1].toIntOrNull() ?: return null
-            val patch = if (parts.size > 2) parts[2].toIntOrNull() ?: 0 else 0
-            return SemanticVersion(major = major, minor = minor, patch = patch)
+            val base = baseOf(displayName).replace(copySuffix, "")
+            val g = versionRegex.find(base)?.groupValues ?: return null
+            fun part(a: Int, b: Int) = g[a].ifEmpty { g[b] }.toIntOrNull()
+            return SemanticVersion(part(1, 4) ?: return null, part(2, 5) ?: 0, part(3, 6) ?: 0)
         }
     }
 }
 
-/**
- * Extension: derive a naive SemanticVersion from a FileEntry's displayName.
- */
-private val FileEntry.semanticVersion: com.example.folderpruner.domain.model.SemanticVersion?
-    get() = NameNormalizerStage.extractVersion(displayName)
-
-/** Extension: APK long version code, populated only by APK metadata enrichment (else null). */
-private var apkLongVersionCode: Map<String, Long> = emptyMap()
-private val FileEntry.longVersionCode: Long?
-    get() = apkLongVersionCode[uri]
-internal fun setApkLongVersionCode(uri: String, code: Long) { apkLongVersionCode += uri to code }
-
-/**
- * Stage 3 — Optional APK Metadata Enrichment.
- * Inspects packageName + longVersionCode from a temp copy (strict try/finally cleanup)
- * so APKs with different filenames group by package + version code.
- */
-class ApkMetadataStage(private val apkMetadata: (FileEntry) -> Pair<String, Long>?) : AnalyzerStage {
-    override val name: String = "APK metadata enrichment"
-
-    override fun analyze(entries: List<FileEntry>, prior: ScanResult): ScanResult {
-        entries.filter { it.extension.equals("apk", ignoreCase = true) && it.isReadable }.forEach { entry ->
-            val meta = apkMetadata(entry) ?: return@forEach
-            val (_, versionCode) = meta
-            setApkLongVersionCode(entry.uri, versionCode)
-        }
-        // Enrichment annotates entries; it does not create new groups or change recoverable bytes.
-        return prior
-    }
-}
-
-/**
- * Pure-Kotlin domain engine. Composes stages and produces keep/delete decisions.
- * Zero Android dependencies — runnable on plain JVM.
- */
-class DuplicateEngine(
-    private val pipeline: ScanPipeline,
-) {
-    fun scan(entries: List<FileEntry>, currentFolder: String?): ScanResult {
-        return pipeline.run(entries, currentFolder)
-    }
+class DuplicateEngine(private val pipeline: ScanPipeline) {
+    fun scan(entries: List<FileEntry>, currentFolder: String?): ScanResult = pipeline.run(entries, currentFolder)
 
     companion object {
-        fun defaultPipeline(hasher: (FileEntry) -> String?, apkMetadata: (FileEntry) -> Pair<String, Long>?): DuplicateEngine {
-            val stages = listOf<AnalyzerStage>(
-                Sha256DuplicateStage(hasher),
-                NameNormalizerStage(),
-                ApkMetadataStage(apkMetadata),
-            )
-            return DuplicateEngine(ScanPipeline(stages))
-        }
+        fun defaultPipeline(hasher: (FileEntry) -> String?, apkMetadata: (FileEntry) -> Pair<String, Long>?) =
+            DuplicateEngine(ScanPipeline(listOf(Sha256DuplicateStage(hasher), NameNormalizerStage(apkMetadata))))
     }
+}
+
+/** Selection rule: at least one file in every group always stays unselected. */
+fun toggleSelection(selected: Set<String>, uri: String, groups: List<DuplicateGroup>): Set<String> {
+    if (uri in selected) return selected - uri
+    val next = selected + uri
+    val wipesGroup = groups.any { g -> g.rankedFiles.all { it.entry.uri in next } }
+    return if (wipesGroup) selected else next
 }

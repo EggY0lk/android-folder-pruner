@@ -13,7 +13,7 @@ Native Android app (Kotlin, Jetpack Compose, Material 3, Coroutines/Flow) that s
 
 - **Folder picker** via Storage Access Framework (`OpenDocumentTree`) — works on modern Android without `MANAGE_EXTERNAL_STORAGE`
 - **Include subfolders** toggle — recursive vs top-level scan
-- **Pass 1 — Exact byte duplicates**: groups by byte size, then SHA-256 hashes only on size collisions; flags `Exact Duplicate`, keeps newest/cleanest-named copy
+- **Pass 1 — Exact byte duplicates**: groups by byte size, then SHA-256 hashes only on size collisions; flags `Exact Duplicate`, keeps the cleanest-named, then newest, copy. Only these extra copies are pre-selected; version matches are left for you to choose, and one file per group always stays
 - **Pass 2 — Smart filename version grouping**: normalizes filenames (same directory + extension) by stripping `(1)`, `(2)`, `_v1`, `-v2.1.3`, `_final`, `_copy`, date/timestamp suffixes; groups related versions
 - **Pass 3 — APK metadata enrichment**: inspects `packageName` and `longVersionCode` from a temp copy (strict `try/finally` cleanup) so differently-named APKs group by package + version code
 - **Ranking rule**: within each group, rank by semantic version / `longVersionCode` descending (when parsed), tie-break by `LAST_MODIFIED` descending; highest-ranked = `Keep`, rest = `Delete`

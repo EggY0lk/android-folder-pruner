@@ -1,121 +1,159 @@
 package com.example.folderpruner.ui.viewmodel
 
 import android.app.Application
-import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.folderpruner.data.apk.ApkMetadataReader
 import com.example.folderpruner.data.deletion.UriDeletionRepository
 import com.example.folderpruner.data.hasher.Sha256Hasher
 import com.example.folderpruner.data.uri.SafUriRepository
-import com.example.folderpruner.domain.model.ScanProgress
-import com.example.folderpruner.domain.model.ScanResult
-import com.example.folderpruner.domain.pipeline.DuplicateEngine
 import com.example.folderpruner.domain.model.DuplicateGroup
-import kotlinx.coroutines.CoroutineExceptionHandler
+import com.example.folderpruner.domain.model.GroupType
+import com.example.folderpruner.domain.pipeline.DuplicateEngine
+import com.example.folderpruner.domain.pipeline.toggleSelection
+import com.example.folderpruner.ui.util.formatBytes
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
+
+enum class Phase { HOME, SCANNING, REVIEW }
+
+data class UiState(
+    val phase: Phase = Phase.HOME,
+    val includeSubfolders: Boolean = true,
+    val status: String = "",
+    val progress: Float? = null,
+    val filesScanned: Int = 0,
+    val groups: List<DuplicateGroup> = emptyList(),
+    val selected: Set<String> = emptySet(),
+    val deleting: Boolean = false,
+    val message: String? = null,
+) {
+    val selectedFiles
+        get() = groups.flatMap { g -> g.rankedFiles.map { it.entry } }
+            .distinctBy { it.uri }.filter { it.uri in selected }
+}
 
 class ScanViewModel(application: Application) : AndroidViewModel(application) {
+    private val resolver = application.contentResolver
+    private val files = SafUriRepository(application)
+    private val hasher = Sha256Hasher(resolver)
+    private val apkReader = ApkMetadataReader(application)
+    private val deleter = UriDeletionRepository(resolver)
+    private var scanJob: Job? = null
 
-    private val context = application.applicationContext
-    private val contentResolver: ContentResolver = context.contentResolver
+    private val _state = MutableStateFlow(UiState())
+    val state = _state.asStateFlow()
 
-    private val safUriRepository = SafUriRepository(context)
-    private val sha256Hasher = Sha256Hasher(contentResolver)
-    private val apkMetadataReader = ApkMetadataReader(context)
-    private val deletionRepository = UriDeletionRepository(contentResolver)
+    fun setIncludeSubfolders(value: Boolean) = _state.update { it.copy(includeSubfolders = value) }
+    fun showMessage(text: String) = _state.update { it.copy(message = text) }
+    fun dismissMessage() = _state.update { it.copy(message = null) }
 
-    private val engine = DuplicateEngine.defaultPipeline(
-        hasher = { entry -> sha256Hasher.hash(Uri.parse(entry.uri)) },
-        apkMetadata = { entry -> apkMetadataReader.readMetadata(Uri.parse(entry.uri)) },
-    )
-
-    private val _progress = MutableStateFlow(ScanProgress(0, null, 0L))
-    val progress: StateFlow<ScanProgress> = _progress.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), ScanProgress(0, null, 0L))
-
-    private val _groups = MutableStateFlow(emptyList<com.example.folderpruner.domain.model.DuplicateGroup>())
-    val groups: StateFlow<List<com.example.folderpruner.domain.model.DuplicateGroup>> = _groups.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
-
-    private val _selected = MutableStateFlow(emptySet<String>())
-    val selectedUris: StateFlow<Set<String>> = _selected.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptySet())
-
-    private val _includeSubfolders = MutableStateFlow(false)
-    val includeSubfolders: StateFlow<Boolean> = _includeSubfolders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
-
-    private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
-
-    private val _scanComplete = MutableStateFlow(false)
-    val scanComplete: StateFlow<Boolean> = _scanComplete.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), false)
-
-    fun setIncludeSubfolders(value: Boolean) {
-        _includeSubfolders.value = value
+    fun goHome() {
+        scanJob?.cancel()
+        _state.update { UiState(includeSubfolders = it.includeSubfolders) }
     }
 
-    fun setPickerError(message: String) {
-        _error.value = message
-    }
-
-    fun toggleFile(uri: String) {
-        val current = _selected.value
-        _selected.value = if (current.contains(uri)) current - uri else current + uri
-    }
-
-    fun pickFolder(treeUri: String, flags: Int) {
-        viewModelScope.launch {
-            _error.value = null
-            _groups.value = emptyList<DuplicateGroup>()
-            _scanComplete.value = false
-            safUriRepository.takePersistableUriPermission(Uri.parse(treeUri), flags)
-            scan(treeUri)
+    fun scan(tree: Uri) {
+        scanJob?.cancel()
+        runCatching {
+            resolver.takePersistableUriPermission(
+                tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
         }
-    }
-
-    private fun scan(treeUri: String) {
-        val handler = CoroutineExceptionHandler { _, exception ->
-            _error.value = exception.message ?: "Scan failed"
-            _progress.value = _progress.value.copy(filesScanned = 0, currentFolder = null, totalRecoverableBytes = 0L)
-            _scanComplete.value = true
-        }
-        viewModelScope.launch(handler) {
-            val entries = withContext(Dispatchers.IO) {
-                safUriRepository.buildFileTree(Uri.parse(treeUri), _includeSubfolders.value)
+        val recurse = _state.value.includeSubfolders
+        _state.value = UiState(phase = Phase.SCANNING, includeSubfolders = recurse, status = "Looking through your folder")
+        scanJob = viewModelScope.launch {
+            try {
+                var total = 0
+                val result = withContext(Dispatchers.IO) {
+                    val entries = files.buildFileTree(tree, recurse) { n ->
+                        ensureActive()
+                        _state.update { it.copy(filesScanned = n) }
+                    }
+                    total = entries.size
+                    val toCompare = entries.filter { it.isReadable && it.sizeBytes > 0 }
+                        .groupBy { it.sizeBytes }.values.filter { it.size > 1 }.sumOf { it.size }
+                    var done = 0
+                    DuplicateEngine.defaultPipeline(
+                        hasher = { entry ->
+                            ensureActive()
+                            done++
+                            _state.update { it.copy(status = "Comparing file contents", progress = done.toFloat() / toCompare) }
+                            hasher.hash(Uri.parse(entry.uri))
+                        },
+                        apkMetadata = { entry ->
+                            ensureActive()
+                            _state.update { it.copy(status = "Checking app versions", progress = null) }
+                            apkReader.readMetadata(Uri.parse(entry.uri))
+                        },
+                    ).scan(entries, tree.toString())
+                }
+                ensureActive()
+                _state.update {
+                    it.copy(phase = Phase.REVIEW, filesScanned = total, groups = result.groups, selected = suggested(result.groups))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    UiState(includeSubfolders = recurse, message = "Couldn't scan that folder. Please try again or choose another.")
+                }
             }
-            _progress.value = _progress.value.copy(filesScanned = entries.size, currentFolder = treeUri)
-            val result: ScanResult = withContext(Dispatchers.IO) {
-                engine.scan(entries, treeUri)
-            }
-            _groups.value = result.groups
-            _progress.value = _progress.value.copy(totalRecoverableBytes = result.totalRecoverableBytes)
-            _scanComplete.value = true
         }
     }
+
+    /** Only byte-identical extra copies are pre-selected. Versions are matched by name, so you choose. */
+    private fun suggested(groups: List<DuplicateGroup>): Set<String> =
+        groups.filter { it.groupType == GroupType.EXACT_DUPLICATE }
+            .flatMap { g -> g.rankedFiles.drop(1).map { it.entry.uri } }.toSet()
+
+    fun toggle(uri: String) = _state.update {
+        val next = toggleSelection(it.selected, uri, it.groups)
+        if (next == it.selected) it.copy(message = "Keep at least one file in each group")
+        else it.copy(selected = next)
+    }
+
+    fun selectSuggested() = _state.update { s ->
+        var next = s.selected
+        s.groups.flatMap { g -> g.rankedFiles.drop(1) }.map { it.entry.uri }.forEach { uri ->
+            if (uri !in next) next = toggleSelection(next, uri, s.groups)
+        }
+        s.copy(selected = next)
+    }
+
+    fun clearSelection() = _state.update { it.copy(selected = emptySet()) }
 
     fun deleteSelected() {
-        val uriStrings = _selected.value.toList()
-        val uris = uriStrings.map { Uri.parse(it) }
-        viewModelScope.launch {
-            val results = withContext(Dispatchers.IO) {
-                deletionRepository.delete(uris)
-            }
-            val failed = results.values.count { !it }
-            if (failed == 0) {
-                _selected.value = emptySet()
-                _error.value = null
-                val folder = _progress.value.currentFolder
-                if (folder != null) scan(folder)
-            } else {
-                _error.value = "$failed file(s) could not be deleted."
+        val targets = _state.value.selectedFiles
+        if (targets.isEmpty() || _state.value.deleting) return
+        _state.update { it.copy(deleting = true) }
+        scanJob = viewModelScope.launch {
+            val results = withContext(Dispatchers.IO) { deleter.delete(targets.map { Uri.parse(it.uri) }) }
+            val gone = results.filterValues { it }.keys.map { it.toString() }.toSet()
+            val freed = targets.filter { it.uri in gone }.sumOf { it.sizeBytes }
+            val failed = targets.size - gone.size
+            _state.update { s ->
+                val left = s.groups.mapNotNull { g ->
+                    val rest = g.rankedFiles.filter { it.entry.uri !in gone }
+                    if (rest.size < 2) null else g.copy(rankedFiles = rest)
+                }
+                val remaining = left.flatMap { g -> g.rankedFiles.map { it.entry.uri } }.toSet()
+                s.copy(
+                    groups = left,
+                    selected = s.selected.intersect(remaining),
+                    deleting = false,
+                    message = "Deleted ${gone.size} file(s), freed ${formatBytes(freed)}" +
+                        if (failed > 0) ". $failed couldn't be deleted." else "",
+                )
             }
         }
     }

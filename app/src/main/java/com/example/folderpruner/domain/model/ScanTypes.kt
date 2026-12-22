@@ -25,7 +25,6 @@ data class RankedFile(
     val entry: FileEntry,
     val semanticVersion: SemanticVersion?, // null when not parseable
     val longVersionCode: Long?,            // null when not an APK or unreadable
-    val rankScore: Long,                   // higher = better (default Keep)
     val decision: FileDecision,            // Keep or Delete
 )
 

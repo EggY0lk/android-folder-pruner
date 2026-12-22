@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.example.folderpruner.domain.model.FileEntry
 import java.time.Instant
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Data access over the Storage Access Framework (SAF).
@@ -42,15 +43,17 @@ class SafUriRepository(
      * / [FileEntry.isReadable] flags) so the caller can decide; any single file that
      * throws while being read is skipped, never aborting the whole tree scan.
      */
-    fun buildFileTree(treeUri: Uri, includeSubfolders: Boolean): List<FileEntry> {
+    fun buildFileTree(treeUri: Uri, includeSubfolders: Boolean, onFile: (Int) -> Unit = {}): List<FileEntry> {
         val root = resolveTree(treeUri) ?: return emptyList()
-        return buildTree(root, root.name ?: "", includeSubfolders)
+        var count = 0
+        return buildTree(root, root.name ?: "", includeSubfolders) { onFile(++count) }
     }
 
     private fun buildTree(
         folder: DocumentFile,
         directory: String,
         includeSubfolders: Boolean,
+        onFile: () -> Unit,
     ): List<FileEntry> {
         val entries = mutableListOf<FileEntry>()
         val children = folder.listFiles() ?: return entries
@@ -58,12 +61,15 @@ class SafUriRepository(
             try {
                 if (child.isDirectory) {
                     if (includeSubfolders) {
-                        entries.addAll(buildTree(child, childDirectory(directory, child.name), true))
+                        entries.addAll(buildTree(child, childDirectory(directory, child.name), true, onFile))
                     }
                     continue
                 }
                 val entry = toFileEntry(child, directory) ?: continue
                 entries += entry
+                onFile()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // One unreadable file must not abort the whole tree scan.
                 continue

@@ -9,6 +9,12 @@
 
 Native Android app (Kotlin, Jetpack Compose, Material 3, Coroutines/Flow) that scans any folder for exact duplicate files and older versions of files, lets you review all matches, and safely deletes the selected files.
 
+## Add to Obtainium
+
+[![Add to Obtainium](https://img.shields.io/badge/Add_to-Obtainium-7aa2f7?style=flat-square&labelColor=1a1b26)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/EggY0lk/android-folder-pruner)
+
+Add to Obtainium to track GitHub Releases and auto-update the app.
+
 ## Features
 
 - **Folder picker** via Storage Access Framework (`OpenDocumentTree`) — works on modern Android without `MANAGE_EXTERNAL_STORAGE`
@@ -47,12 +53,6 @@ com.example.folderpruner/
 ## CI
 
 GitHub Actions runs `testDebugUnitTest assembleDebug` on every push/PR to `main` and uploads `app-debug.apk` as a workflow artifact (`.github/workflows/android-ci.yml`).
-
-## Add to Obtainium
-
-[![Add to Obtainium](https://img.shields.io/badge/Add_to-Obtainium-7aa2f7?style=flat-square&labelColor=1a1b26)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/EggY0lk/android-folder-pruner)
-
-Add to Obtainium to track GitHub Releases and auto-update the app.
 
 ## Screenshots
 
